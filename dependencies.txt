@@ -1,0 +1,17 @@
+# Core Dependencies (Already installed)
+PyQt6==6.10.2
+yt-dlp==2026.2.21
+requests==2.32.5
+tqdm==4.67.3
+
+# New Dependencies for Pro Features
+plyer==2.1.0        # For desktop notifications (Windows popup)
+mutagen==1.47.0     # For adding tags/album art to extracted MP3 audio files
+
+# -------------------------------------------------------------
+# System Requirement (Not installable via pip):
+# FFmpeg: Must be downloaded and added to system PATH
+# It is required by yt-dlp to merge High-Resolution Video and Audio,
+# and for extracting/converting audio to mp3.
+# Download from: https://github.com/BtbN/FFmpeg-Builds/releases
+# -------------------------------------------------------------
