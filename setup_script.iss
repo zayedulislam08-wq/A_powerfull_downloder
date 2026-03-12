@@ -1,12 +1,12 @@
 [Setup]
 AppId={{D1A3B05C-2E3C-43D1-9F31-4F426F67F4D5}
 AppName=Powerful Downloader
-AppVersion=1.0.4
+AppVersion=1.0.7
 AppPublisher=Ruhul
 DefaultDirName={autopf}\Powerful Downloader
 DefaultGroupName=Powerful Downloader
 OutputDir=Output
-OutputBaseFilename=Powerful_Downloader_Setup
+OutputBaseFilename=Powerful_Downloader_Setup_v1.0.7
 Compression=lzma2/ultra64
 SolidCompression=yes
 

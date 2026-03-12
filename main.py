@@ -35,13 +35,16 @@ from PyQt6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
                              QProgressBar, QComboBox, QFileDialog, QMessageBox,
                              QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QTextEdit,
                              QSystemTrayIcon, QMenu, QSpinBox, QCheckBox, QStyle,
-                             QGroupBox, QFormLayout, QGridLayout, QScrollArea, QTimeEdit, QDialog)
-from PyQt6.QtCore import QThread, pyqtSignal, Qt, QTimer, QUrl, QSettings, QTime, QDateTime, QPropertyAnimation, QRect
+                             QGroupBox, QFormLayout, QGridLayout, QScrollArea, QTimeEdit, QDialog,
+                             QSplitter, QListWidget, QListWidgetItem, QAbstractItemView)
+from PyQt6.QtCore import QThread, pyqtSignal, Qt, QTimer, QUrl, QSettings, QTime, QDateTime, QPropertyAnimation, QRect, QSize
 from PyQt6.QtGui import QDesktopServices, QAction, QIcon
 from core_engine import FastDownloader
 import database
 import audio_tagger
 from ux_components import FloatingBubble, BasePanel, MiniProgressRow
+from playlist_player import PlaylistFetcherThread, StreamUrlFetcherThread, AdFreeVideoPlayer
+from video_analyzer import VideoAnalyzerWidget
 
 def resource_path(relative_path):
     """Get absolute path to resource, works for dev and for PyInstaller"""
@@ -383,6 +386,11 @@ class DownloaderApp(QMainWindow):
         self.setup_batch_tab()
         self.setup_history_tab()
         self.setup_queue_tab()
+        
+        # Setup Video Analyzer Tab
+        self.analyzer_tab = VideoAnalyzerWidget()
+        self.tabs.addTab(self.analyzer_tab, "📊 Video Analyzer")
+        
         self.setup_settings_tab()
 
         self.thread = None
@@ -620,18 +628,31 @@ class DownloaderApp(QMainWindow):
 
     def setup_batch_tab(self):
         self.batch_tab = QWidget()
+        from PyQt6.QtWidgets import QSplitter, QListWidget, QListWidgetItem, QAbstractItemView
+        from PyQt6.QtCore import QSize
+        from PyQt6.QtGui import QIcon
+
         layout = QVBoxLayout(self.batch_tab)
-        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setContentsMargins(15, 15, 15, 15)
         
-        layout.addWidget(QLabel("Paste Multiple URLs (One per line) or a Playlist URL:"))
-        self.batch_urls_input = QTextEdit()
-        layout.addWidget(self.batch_urls_input)
+        # --- Top Control Bar ---
+        top_bar = QHBoxLayout()
+        self.batch_url_input = QLineEdit()
+        self.batch_url_input.setPlaceholderText("Paste Playlist URL here to view and play...")
+        self.fetch_playlist_btn = QPushButton("Load Playlist")
+        self.fetch_playlist_btn.clicked.connect(self.load_playlist)
         
+        top_bar.addWidget(QLabel("Playlist URL:"))
+        top_bar.addWidget(self.batch_url_input, stretch=1)
+        top_bar.addWidget(self.fetch_playlist_btn)
+        layout.addLayout(top_bar)
+
+        # Download batch options
         options_layout = QHBoxLayout()
         self.batch_type_combo = QComboBox()
         self.batch_type_combo.addItems(["Normal File", "Video (YouTube/Social)", "Audio Only (MP3)"])
         self.batch_type_combo.currentTextChanged.connect(self.toggle_batch_resolution)
-        options_layout.addWidget(QLabel("Type for all:"))
+        options_layout.addWidget(QLabel("Download Type:"))
         options_layout.addWidget(self.batch_type_combo)
 
         self.batch_res_combo = QComboBox()
@@ -639,28 +660,156 @@ class DownloaderApp(QMainWindow):
         self.batch_res_combo.setEnabled(False)
         options_layout.addWidget(QLabel("Resolution:"))
         options_layout.addWidget(self.batch_res_combo)
-        layout.addLayout(options_layout)
 
-        self.batch_status_label = QLabel("Queue Status: Waiting")
-        layout.addWidget(self.batch_status_label)
-        
-        self.batch_progress_bar = QProgressBar()
-        self.batch_progress_bar.setValue(0)
-        layout.addWidget(self.batch_progress_bar)
+        self.download_single_btn = QPushButton("Download Selected Video")
+        self.download_single_btn.clicked.connect(self.download_selected_from_playlist)
+        self.download_single_btn.setEnabled(False)
 
-        btn_layout = QHBoxLayout()
-        self.start_batch_btn = QPushButton("Start Batch Download")
+        self.start_batch_btn = QPushButton("Download Full Playlist")
         self.start_batch_btn.clicked.connect(self.start_batch)
-        self.stop_batch_btn = QPushButton("Stop Batch")
+        self.stop_batch_btn = QPushButton("Stop")
         self.stop_batch_btn.setEnabled(False)
         self.stop_batch_btn.setObjectName("pauseBtn")
         self.stop_batch_btn.clicked.connect(self.stop_batch)
         
-        btn_layout.addWidget(self.start_batch_btn)
-        btn_layout.addWidget(self.stop_batch_btn)
-        layout.addLayout(btn_layout)
+        options_layout.addWidget(self.download_single_btn)
+        options_layout.addWidget(self.start_batch_btn)
+        options_layout.addWidget(self.stop_batch_btn)
+        layout.addLayout(options_layout)
+
+        # Status
+        self.batch_status_label = QLabel("Playlist Status: Waiting")
+        layout.addWidget(self.batch_status_label)
+        
+        self.batch_progress_bar = QProgressBar()
+        self.batch_progress_bar.setValue(0)
+        self.batch_progress_bar.hide()
+        layout.addWidget(self.batch_progress_bar)
+
+        # --- Splitter (Left: List, Right: Player) ---
+        self.playlist_splitter = QSplitter(Qt.Orientation.Horizontal)
+        
+        # Left Panel: Video List
+        self.playlist_list = QListWidget()
+        self.playlist_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.playlist_list.itemDoubleClicked.connect(self.play_selected_video)
+        # Store metadata in items to access url later
+        
+        # Right Panel: Video Player
+        self.video_player = AdFreeVideoPlayer()
+        
+        self.playlist_splitter.addWidget(self.playlist_list)
+        self.playlist_splitter.addWidget(self.video_player)
+        
+        # Default widths
+        self.playlist_splitter.setSizes([250, 500])
+        
+        layout.addWidget(self.playlist_splitter, stretch=1)
 
         self.tabs.addTab(self.batch_tab, "📦 Batch/Playlist")
+
+    def load_playlist(self):
+        url = self.batch_url_input.text().strip()
+        if not url:
+            self.batch_status_label.setText("Please enter a valid playlist URL.")
+            return
+            
+        self.playlist_list.clear() # Clear existing
+        self.batch_status_label.setText("Fetching playlist entries...")
+        self.fetch_playlist_btn.setEnabled(False)
+        
+        self.playlist_fetcher = PlaylistFetcherThread(url)
+        self.playlist_fetcher.playlist_ready.connect(self.on_playlist_fetched)
+        self.playlist_fetcher.error.connect(self.on_playlist_error)
+        self.playlist_fetcher.start()
+
+    def on_playlist_fetched(self, entries, title):
+        self.fetch_playlist_btn.setEnabled(True)
+        self.batch_status_label.setText(f"Loaded: {title} ({len(entries)} videos)")
+        self.playlist_entries = entries # Save locally
+        
+        from PyQt6.QtWidgets import QListWidgetItem
+        for i, entry in enumerate(entries):
+            vid_title = entry.get('title', f"Video {i+1}")
+            # YT-DLP extract_flat often returns just the id or a path. We ensure it's a full URL.
+            vid_url = entry.get('url', '')
+            if not vid_url.startswith('http'):
+                vid_id = entry.get('id', '')
+                if vid_id:
+                    vid_url = f"https://www.youtube.com/watch?v={vid_id}"
+
+            item = QListWidgetItem(f"{i+1}. {vid_title}")
+            # PyQt6 requires setting UserRole data this way
+            item.setData(Qt.ItemDataRole.UserRole, vid_url)
+            self.playlist_list.addItem(item)
+            
+        self.playlist_list.show()
+        
+        # If it's a single video, we can auto-select and auto-play it for convenience, but we keep the list shown
+        if len(entries) == 1:
+            self.start_batch_btn.setEnabled(False) # No need for full playlist download
+            item = self.playlist_list.item(0)
+            self.playlist_list.setCurrentItem(item)
+            self.play_selected_video(item)
+            
+    def on_playlist_error(self, err):
+        self.fetch_playlist_btn.setEnabled(True)
+        self.batch_status_label.setText(f"Error fetching playlist: {err}")
+
+    def play_selected_video(self, item):
+        vid_url = item.data(Qt.ItemDataRole.UserRole)
+        vid_title = item.text()
+        
+        if not vid_url:
+            self.batch_status_label.setText("No URL associated with this item.")
+            return
+            
+        self.download_single_btn.setEnabled(True)
+        self.batch_type_combo.setCurrentText("Video (YouTube/Social)")
+        
+        # Start fetching stream URL
+        self.batch_status_label.setText(f"Loading Player & Analyzing Formats for: {vid_title}...")
+        if hasattr(self, 'stream_fetcher') and self.stream_fetcher.isRunning():
+            self.stream_fetcher.terminate()
+            
+        self.stream_fetcher = StreamUrlFetcherThread(vid_url)
+        self.stream_fetcher.stream_url_ready.connect(self.on_stream_url_ready)
+        self.stream_fetcher.error.connect(self.on_stream_url_error)
+        self.stream_fetcher.start()
+
+    def on_stream_url_ready(self, stream_url, title, resolutions, is_audio_only):
+        self.batch_status_label.setText(f"Playing: {title}")
+        self.video_player.load_stream(stream_url, title, is_audio_only)
+        
+        self.batch_res_combo.clear()
+        self.batch_res_combo.addItem("Best")
+        if resolutions:
+            seen = set()
+            valid_res = [x for x in resolutions if not (x in seen or seen.add(x))]
+            self.batch_res_combo.addItems(valid_res)
+        self.batch_res_combo.setEnabled(True)
+
+    def download_selected_from_playlist(self):
+        items = self.playlist_list.selectedItems()
+        if not items:
+            QMessageBox.warning(self, "Error", "Please select a video from the list first.")
+            return
+            
+        vid_url = items[0].data(Qt.ItemDataRole.UserRole)
+        if not vid_url:
+            return
+            
+        self.batch_queue = [vid_url]
+        self.is_batch_running = True
+        self.start_batch_btn.setEnabled(False)
+        self.download_single_btn.setEnabled(False)
+        self.stop_batch_btn.setEnabled(True)
+        self.batch_url_input.setEnabled(False)
+        self.fetch_playlist_btn.setEnabled(False)
+        self.process_next_batch_item()
+        
+    def on_stream_url_error(self, err):
+        self.batch_status_label.setText(f"Error buffering video: {err}")
 
     def toggle_batch_resolution(self, text):
         self.batch_res_combo.setEnabled(text == "Video (YouTube/Social)")
@@ -1222,19 +1371,29 @@ class DownloaderApp(QMainWindow):
 
     # --- Batch Functions ---
     def start_batch(self):
-        urls_text = self.batch_urls_input.toPlainText().strip()
-        if not urls_text:
-            QMessageBox.warning(self, "Error", "Please enter at least one URL.")
+        if not hasattr(self, 'playlist_entries') or not self.playlist_entries:
+            QMessageBox.warning(self, "Error", "Please load a playlist first.")
             return
             
-        self.batch_queue = [url.strip() for url in urls_text.split('\n') if url.strip()]
+        self.batch_queue = []
+        for entry in self.playlist_entries:
+            vid_url = entry.get('url', '')
+            if not vid_url.startswith('http'):
+                vid_id = entry.get('id', '')
+                if vid_id:
+                    vid_url = f"https://www.youtube.com/watch?v={vid_id}"
+            if vid_url:
+                self.batch_queue.append(vid_url)
+                
         if not self.batch_queue:
+            QMessageBox.warning(self, "Error", "No valid videos found in the playlist.")
             return
             
         self.is_batch_running = True
         self.start_batch_btn.setEnabled(False)
         self.stop_batch_btn.setEnabled(True)
-        self.batch_urls_input.setEnabled(False)
+        self.batch_url_input.setEnabled(False)
+        self.fetch_playlist_btn.setEnabled(False)
         self.process_next_batch_item()
 
     def process_next_batch_item(self):
@@ -1246,9 +1405,10 @@ class DownloaderApp(QMainWindow):
             self.batch_status_label.setText("All Batch Downloads Completed!")
             self.start_batch_btn.setEnabled(True)
             self.stop_batch_btn.setEnabled(False)
-            self.batch_urls_input.setEnabled(True)
+            self.batch_url_input.setEnabled(True)
+            self.fetch_playlist_btn.setEnabled(True)
             self.batch_progress_bar.setValue(100)
-            self.send_notification("Batch Download Complete", "All files in the queue have been downloaded.")
+            self.send_notification("Batch Download Complete", "All files in the playlist have been downloaded.")
             return
 
         current_url = self.batch_queue.pop(0)
@@ -1293,7 +1453,7 @@ class DownloaderApp(QMainWindow):
         self.batch_status_label.setText("Batch Stopped.")
         self.start_batch_btn.setEnabled(True)
         self.stop_batch_btn.setEnabled(False)
-        self.batch_urls_input.setEnabled(True)
+        self.batch_url_input.setEnabled(True)
 
     # --- End Batch Functions ---
 

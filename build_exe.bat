@@ -14,8 +14,24 @@ if exist venv\Scripts\activate.bat (
 )
 
 echo.
+echo Installing build dependencies...
+pip install -r dependencies.txt
+if %errorlevel% neq 0 (
+    echo.
+    echo [ERROR] Failed to install project dependencies!
+    pause
+    exit /b %errorlevel%
+)
+
+echo.
 echo Installing PyInstaller if missing...
 pip install pyinstaller
+if %errorlevel% neq 0 (
+    echo.
+    echo [ERROR] Failed to install PyInstaller!
+    pause
+    exit /b %errorlevel%
+)
 
 echo.
 echo Building EXE using app.spec...
